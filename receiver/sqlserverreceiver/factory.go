@@ -74,6 +74,9 @@ func createDefaultConfig() component.Config {
 			TopProcedureCount:       250,
 			CollectionInterval:      time.Minute,
 		},
+		ClusterDiscovery: ClusterDiscovery{
+			RefreshInterval: time.Minute,
+		},
 	}
 }
 
@@ -82,6 +85,11 @@ func setupQueries(cfg *Config) []string {
 
 	if isAvailabilityGroupQueryEnabled(&cfg.MetricsBuilderConfig.Metrics) {
 		queries = append(queries, getSQLServerAvailabilityGroupQuery())
+	}
+
+	if cfg.MetricsBuilderConfig.Metrics.SqlserverAvailabilityGroupReplicaRole.Enabled ||
+		cfg.MetricsBuilderConfig.Metrics.SqlserverAvailabilityGroupReplicaConnected.Enabled {
+		queries = append(queries, getSQLServerAvailabilityReplicaStateQuery())
 	}
 
 	if isDatabaseIOQueryEnabled(&cfg.MetricsBuilderConfig.Metrics) {
