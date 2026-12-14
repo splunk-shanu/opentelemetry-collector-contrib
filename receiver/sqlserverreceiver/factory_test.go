@@ -77,6 +77,20 @@ func TestGetDBConnectionStringWithDBAuth(t *testing.T) {
 	require.NotContains(t, dsn, "static-secret")
 }
 
+func TestGetDBConnectionStringWithReadTimeout(t *testing.T) {
+	cfg := &Config{Server: "sql1", Username: "user", Password: "secret", Port: 1433}
+	require.NotContains(t, getDBConnectionString(cfg), "connection timeout", "no read timeout unless set for a discovered replica")
+
+	cfg.readTimeout = 9500 * time.Millisecond
+	require.Equal(t, "server=sql1;user id=user;password=secret;port=1433;connection timeout=10", getDBConnectionString(cfg))
+
+	cfg.DBAuth = configdbauth.ID(component.MustNewID("azure_auth"))
+	require.Equal(t, "server=sql1;user id=user;port=1433;connection timeout=10", getDBConnectionString(cfg))
+
+	cfg.DataSource = "server=other;connection timeout=3"
+	require.Equal(t, "server=other;connection timeout=3", getDBConnectionString(cfg), "a user data source is used as is")
+}
+
 func TestHasFedAuth(t *testing.T) {
 	tests := []struct {
 		name     string

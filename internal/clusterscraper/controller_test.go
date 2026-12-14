@@ -29,13 +29,15 @@ type fakeCluster struct {
 	members   []Member
 	err       error
 	failStart map[string]bool
-	running   map[string]int // endpoint -> running scrapers
-	started   map[string]int // endpoint -> scrapers started so far
-	released  map[string]int // endpoint -> member shutdown functions run
+	hang      map[string]bool // endpoint -> scrape blocks until its context ends
+	scrapes   map[string]int  // endpoint -> scrapes begun
+	running   map[string]int  // endpoint -> running scrapers
+	started   map[string]int  // endpoint -> scrapers started so far
+	released  map[string]int  // endpoint -> member shutdown functions run
 }
 
 func newFakeCluster(members ...Member) *fakeCluster {
-	return &fakeCluster{members: members, failStart: map[string]bool{}, running: map[string]int{}, started: map[string]int{}, released: map[string]int{}}
+	return &fakeCluster{members: members, failStart: map[string]bool{}, hang: map[string]bool{}, scrapes: map[string]int{}, running: map[string]int{}, started: map[string]int{}, released: map[string]int{}}
 }
 
 func (fc *fakeCluster) set(err error, members ...Member) {
@@ -81,7 +83,16 @@ func (fc *fakeCluster) memberScrapers(_ context.Context, m Member) ([]scraperhel
 		}
 		return nil
 	}
-	ms, err := scraper.NewMetrics(func(context.Context) (pmetric.Metrics, error) {
+	ms, err := scraper.NewMetrics(func(ctx context.Context) (pmetric.Metrics, error) {
+		fc.mu.Lock()
+		fc.scrapes[m.Endpoint]++
+		hang := fc.hang[m.Endpoint]
+		fc.mu.Unlock()
+		if hang {
+			// A member that accepted the connection but stopped answering.
+			<-ctx.Done()
+			return pmetric.NewMetrics(), ctx.Err()
+		}
 		md := pmetric.NewMetrics()
 		rm := md.ResourceMetrics().AppendEmpty()
 		rm.Resource().Attributes().PutStr("member", m.ID)
@@ -98,6 +109,12 @@ func (fc *fakeCluster) memberScrapers(_ context.Context, m Member) ([]scraperhel
 		return nil
 	}
 	return []scraperhelper.ControllerOption{scraperhelper.AddMetricsScraper(component.MustNewType("member"), ms)}, release, nil
+}
+
+func (fc *fakeCluster) scrapesOn(endpoint string) int {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	return fc.scrapes[endpoint]
 }
 
 func (fc *fakeCluster) releasedOn(endpoint string) int {
@@ -144,6 +161,35 @@ func TestClusterControllerScrapesEveryMember(t *testing.T) {
 		assert.Equal(t, 0, fc.runningOn(ep), "scrapers left running on %s", ep)
 		assert.Equal(t, 1, fc.releasedOn(ep), "member resources not released on %s", ep)
 	}
+}
+
+func TestMemberControllerConfigBoundsScrapes(t *testing.T) {
+	cfg := scraperhelper.NewDefaultControllerConfig()
+	cfg.CollectionInterval = 30 * time.Second
+	require.Zero(t, cfg.Timeout)
+
+	got := memberControllerConfig(&cfg)
+	assert.Equal(t, 30*time.Second, got.Timeout, "no timeout set: a member scrape is bounded by the collection interval")
+	assert.Zero(t, cfg.Timeout, "the receiver's own config is not changed")
+
+	cfg.Timeout = 5 * time.Second
+	assert.Equal(t, 5*time.Second, memberControllerConfig(&cfg).Timeout, "an explicit timeout is kept")
+}
+
+func TestClusterControllerUnblocksAHungMember(t *testing.T) {
+	fc := newFakeCluster(Member{ID: "a", Endpoint: "a:1"}, Member{ID: "b", Endpoint: "b:1"})
+	fc.hang["b:1"] = true
+	sink := new(consumertest.MetricsSink)
+	cc := newTestCluster(t, fc, sink) // Timeout 0, CollectionInterval 10ms
+	require.NoError(t, cc.Start(t.Context(), componenttest.NewNopHost()))
+
+	// Without a deadline, b's first scrape would never return and b would not
+	// be scraped again. With it, b's scrapes time out and the next ones start.
+	assert.Eventually(t, func() bool { return fc.scrapesOn("b:1") >= 3 }, 2*time.Second, 5*time.Millisecond)
+	assert.Eventually(t, func() bool { return reportedMembers(sink)["a"] }, time.Second, 5*time.Millisecond)
+	assert.False(t, reportedMembers(sink)["b"])
+
+	require.NoError(t, cc.Shutdown(t.Context()))
 }
 
 func TestClusterControllerAddsAndRemovesMembers(t *testing.T) {

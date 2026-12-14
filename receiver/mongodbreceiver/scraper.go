@@ -931,7 +931,7 @@ func (s *mongodbScraper) collectReplicaSetStatus(ctx context.Context, now pcommo
 		return
 	}
 
-	if s.config.MetricsBuilderConfig.Metrics.MongodbReplicaSetMemberCount.Enabled {
+	if s.config.MetricsBuilderConfig.Metrics.MongodbReplicaSetMemberCount.Enabled && s.reportsReplicaSetMemberCount(members) {
 		s.recordReplicaSetMemberCount(now, members)
 	}
 

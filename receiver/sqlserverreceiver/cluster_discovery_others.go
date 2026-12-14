@@ -11,6 +11,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
@@ -26,7 +27,11 @@ import (
 // refresh loop and the per-replica lifecycle come from internal/clusterscraper; this file
 // only says how to list the replicas and how to scrape one.
 func createClusterMetricsReceiver(params receiver.Settings, cfg *Config, next consumer.Metrics) (receiver.Metrics, error) {
-	cd := &clusterDiscovery{params: params, cfg: cfg, seed: newDBProvider(cfg, 1)}
+	// The seed's reads are bounded like discovery itself: by the scrape timeout, else the
+	// refresh interval.
+	seedCfg := *cfg
+	seedCfg.readTimeout = readTimeoutOr(cfg, cfg.ClusterDiscovery.RefreshInterval)
+	cd := &clusterDiscovery{params: params, cfg: cfg, seed: newDBProvider(&seedCfg, 1)}
 	ctl, err := clusterscraper.NewMetricsController(&cfg.ControllerConfig, params, next, clusterscraper.Settings{
 		DiscoverMembers: cd.discover,
 		MemberScrapers:  cd.memberScrapers,
@@ -130,6 +135,9 @@ func (cd *clusterDiscovery) memberScrapers(_ context.Context, m clusterscraper.M
 	memberCfg.ClusterDiscovery = ClusterDiscovery{}
 	memberCfg.Server = host
 	memberCfg.Port = uint(port)
+	// Bound every read on the replica's connections by the scrape timeout, the same bound
+	// clusterscraper gives each replica's scrapes.
+	memberCfg.readTimeout = readTimeoutOr(cd.cfg, cd.cfg.ControllerConfig.CollectionInterval)
 
 	params := cd.params
 	params.Logger = cd.params.Logger.With(zap.String("replica", m.ID))
@@ -138,4 +146,12 @@ func (cd *clusterDiscovery) memberScrapers(_ context.Context, m clusterscraper.M
 		return nil, nil, err
 	}
 	return opts, func(context.Context) error { return provider.close() }, nil
+}
+
+// readTimeoutOr returns the configured scrape timeout, or fallback when none is set.
+func readTimeoutOr(cfg *Config, fallback time.Duration) time.Duration {
+	if cfg.ControllerConfig.Timeout > 0 {
+		return cfg.ControllerConfig.Timeout
+	}
+	return fallback
 }

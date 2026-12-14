@@ -22,17 +22,35 @@ import (
 // a cluster and runs one scraperhelper metrics controller per member, each on
 // its own schedule and connections. Every member reports under the receiver's
 // ID, so the collector's own receiver telemetry adds up across members.
+//
+// When cfg.Timeout is 0, each member's scrapes get a deadline equal to
+// cfg.CollectionInterval (see memberControllerConfig).
 func NewMetricsController(cfg *scraperhelper.ControllerConfig, set receiver.Settings, next consumer.Metrics, s Settings) (receiver.Metrics, error) {
+	memberCfg := memberControllerConfig(cfg)
 	return newController(cfg, set, s, func(mSet receiver.Settings, opts []scraperhelper.ControllerOption) (component.Component, error) {
-		return scraperhelper.NewMetricsController(cfg, mSet, next, opts...)
+		return scraperhelper.NewMetricsController(memberCfg, mSet, next, opts...)
 	})
 }
 
 // NewLogsController is the logs counterpart of NewMetricsController.
 func NewLogsController(cfg *scraperhelper.ControllerConfig, set receiver.Settings, next consumer.Logs, s Settings) (receiver.Logs, error) {
+	memberCfg := memberControllerConfig(cfg)
 	return newController(cfg, set, s, func(mSet receiver.Settings, opts []scraperhelper.ControllerOption) (component.Component, error) {
-		return scraperhelper.NewLogsController(cfg, mSet, next, opts...)
+		return scraperhelper.NewLogsController(memberCfg, mSet, next, opts...)
 	})
+}
+
+// memberControllerConfig returns the controller config each member runs with.
+// A scrape without a deadline can block forever on a member that accepted the
+// connection but stopped answering, and the member's next scrape does not start
+// until the blocked one returns. So when no timeout is set, a member's scrape is
+// bounded by the collection interval. An explicit timeout is kept as is.
+func memberControllerConfig(cfg *scraperhelper.ControllerConfig) *scraperhelper.ControllerConfig {
+	memberCfg := *cfg
+	if memberCfg.Timeout == 0 {
+		memberCfg.Timeout = memberCfg.CollectionInterval
+	}
+	return &memberCfg
 }
 
 type newMemberFunc func(receiver.Settings, []scraperhelper.ControllerOption) (component.Component, error)

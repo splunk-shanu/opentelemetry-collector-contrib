@@ -106,6 +106,13 @@ type Config struct {
 
 	ClusterDiscovery ClusterDiscovery `mapstructure:"cluster_discovery"`
 
+	// readTimeout, when set, is passed to the driver as "connection timeout": every read and
+	// write on a connection, the login handshake included, fails after waiting this long. Set
+	// only for discovered replicas, where a replica that stops answering must not block its
+	// scrapes beyond the scrape timeout. The driver does not apply the context deadline to
+	// the login handshake.
+	readTimeout time.Duration
+
 	// Databases limits the per-database metrics and the events to the listed
 	// databases. Empty reports on every database.
 	Databases []string `mapstructure:"databases,omitempty"`
