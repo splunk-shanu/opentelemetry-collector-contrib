@@ -17,15 +17,17 @@ import (
 	"go.opentelemetry.io/collector/receiver"
 	"go.opentelemetry.io/collector/scraper/scraperhelper"
 	"go.uber.org/zap"
+
+	"github.com/open-telemetry/opentelemetry-collector-contrib/internal/clusterscraper"
 )
 
 // createClusterMetricsReceiver monitors every replica of the availability groups
 // the seed (cfg.Server, a listener or any replica) belongs to. Discovery, the
-// refresh loop and the per-replica lifecycle come from scraperhelper; this file
+// refresh loop and the per-replica lifecycle come from internal/clusterscraper; this file
 // only says how to list the replicas and how to scrape one.
 func createClusterMetricsReceiver(params receiver.Settings, cfg *Config, next consumer.Metrics) (receiver.Metrics, error) {
 	cd := &clusterDiscovery{params: params, cfg: cfg, seed: newDBProvider(cfg, 1)}
-	ctl, err := scraperhelper.NewClusterMetricsController(&cfg.ControllerConfig, params, next, scraperhelper.ClusterSettings{
+	ctl, err := clusterscraper.NewMetricsController(&cfg.ControllerConfig, params, next, clusterscraper.Settings{
 		DiscoverMembers: cd.discover,
 		MemberScrapers:  cd.memberScrapers,
 		RefreshInterval: cfg.ClusterDiscovery.RefreshInterval,
@@ -61,7 +63,7 @@ type clusterDiscovery struct {
 
 // discover lists the replicas of every non-distributed AG the seed is a member of.
 // The replica ID is the server-reported replica_server_name.
-func (cd *clusterDiscovery) discover(ctx context.Context) ([]scraperhelper.Member, error) {
+func (cd *clusterDiscovery) discover(ctx context.Context) ([]clusterscraper.Member, error) {
 	db, err := cd.seed.getDB()
 	if err != nil {
 		return nil, err
@@ -80,7 +82,7 @@ func (cd *clusterDiscovery) discover(ctx context.Context) ([]scraperhelper.Membe
 		port = defaultSQLServerPort
 	}
 
-	var members []scraperhelper.Member
+	var members []clusterscraper.Member
 	seen := map[string]bool{}
 	for rows.Next() {
 		var agID, agName, replicaID, serverName, endpointURL string
@@ -99,7 +101,7 @@ func (cd *clusterDiscovery) discover(ctx context.Context) ([]scraperhelper.Membe
 				endpoint = net.JoinHostPort(o, strconv.Itoa(int(port)))
 			}
 		}
-		members = append(members, scraperhelper.Member{ID: id, Endpoint: endpoint})
+		members = append(members, clusterscraper.Member{ID: id, Endpoint: endpoint})
 	}
 	return members, rows.Err()
 }
@@ -115,7 +117,7 @@ func (cd *clusterDiscovery) overrideFor(serverName string) (string, bool) {
 
 // memberScrapers creates the usual scrapers for one replica, over that replica's
 // own connection pool. The pool is closed when the replica is stopped.
-func (cd *clusterDiscovery) memberScrapers(_ context.Context, m scraperhelper.Member) ([]scraperhelper.ControllerOption, component.ShutdownFunc, error) {
+func (cd *clusterDiscovery) memberScrapers(_ context.Context, m clusterscraper.Member) ([]scraperhelper.ControllerOption, component.ShutdownFunc, error) {
 	host, portStr, err := net.SplitHostPort(m.Endpoint)
 	if err != nil {
 		return nil, nil, err

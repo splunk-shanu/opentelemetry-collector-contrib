@@ -37,6 +37,14 @@ properties:
       type: string
   auth_source:
     type: string
+  cluster_discovery:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+      refresh_interval:
+        type: string
+        format: duration
   direct_connection:
     type: boolean
   hosts:
